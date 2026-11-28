@@ -33,9 +33,14 @@ def _posts(texts, spans, keep_tokens=True):
     return posts
 
 
-def load_train(train_size, seed):
-    """Posts from build_dataset; train_size 0 is all of them."""
-    train = pd.read_parquet(NORMALIZED_DIR / "train.parquet", columns=["text", "spans"])
+def load_train(train_size, seed, ru_share=None):
+    """Posts from build_dataset; train_size 0 is all of them. ru_share: ru posts cut to that share of train (test is
+    7% ru), None keeps the build's 20%."""
+    train = pd.read_parquet(NORMALIZED_DIR / "train.parquet", columns=["text", "spans", "lang"])
+    if ru_share is not None:
+        ru = train.lang.eq("ru")
+        keep = min(ru.sum(), round((~ru).sum() * ru_share / (1 - ru_share)))
+        train = pd.concat([train[~ru], train[ru].sample(keep, random_state=seed)]).sort_index()
     if train_size:
         train = train.sample(min(train_size, len(train)), random_state=seed)
     return _posts(train["text"], train["spans"], keep_tokens=False)

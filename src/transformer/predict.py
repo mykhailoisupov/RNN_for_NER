@@ -32,7 +32,7 @@ def load_run(run_dir):
 @torch.no_grad()
 def predict_probs(model, tokenizer, posts, cfg: Config):
     """[words, 3] of every post."""
-    windows = encode(posts, tokenizer, cfg.data.max_length, cfg.data.stride)
+    windows = encode(posts, tokenizer, cfg.data.max_length, cfg.data.stride, cfg.data.newline_marker)
     batches = DataLoader(WindowDataset(windows), cfg.data.eval_batch_size, collate_fn=Collator(tokenizer.pad_token_id))
     model.eval().to(device())
     probs = []

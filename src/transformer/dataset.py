@@ -14,6 +14,7 @@ from src.tags import B, I, IGNORE, O
 from src.tokenizer import prepare
 
 CHUNK = 10_000   # posts per tokenizer call
+NEWLINE = "¶"    # XLM-R reads a line break as a bare `▁`; one char for one, so offsets hold
 
 
 @cache
@@ -37,13 +38,17 @@ def subword_labels(offsets, spans):
     return labels
 
 
-def encode(posts, tokenizer, max_length, stride, keep_offsets=True):
+def encode(posts, tokenizer, max_length, stride, newline_marker=False, keep_offsets=True):
     """Windows of every post: input_ids, labels, post (its index), offsets. A post longer than max_length gives
-    several, `stride` subwords shared. Train keeps no offsets: for 440k posts they take gigabytes."""
+    several, `stride` subwords shared. newline_marker: line breaks as NEWLINE, for sentencepiece models; byte-level BPE
+    (roberta-large-wechsel) sees them anyway. Train keeps no offsets: for 440k posts they take gigabytes."""
     windows = []
     for first in range(0, len(posts), CHUNK):
         chunk = posts[first:first + CHUNK]
-        enc = tokenizer([prepare(p.text) for p in chunk], max_length=max_length, stride=stride, truncation=True,
+        texts = [prepare(p.text) for p in chunk]
+        if newline_marker:
+            texts = [t.replace("\n", NEWLINE) for t in texts]
+        enc = tokenizer(texts, max_length=max_length, stride=stride, truncation=True,
                         return_overflowing_tokens=True, return_offsets_mapping=True)
         for k, i in enumerate(enc["overflow_to_sample_mapping"]):
             real = [j for j, seq in enumerate(enc.sequence_ids(k)) if seq is not None]   # not <s>, </s>
@@ -79,7 +84,7 @@ def _spans_from_labels(window):
     return [tuple(s) for s in spans]
 
 
-def _check(name="xlm-roberta-base", max_length=512, stride=128, val_posts=3000):
+def _check(name="xlm-roberta-base", max_length=512, stride=128, val_posts=3000, newline_marker=True):
     """Gold spans -> labels -> spans, scored by the metric on posts of one window: ≈ 1.0 on sample and val."""
     from src.dataset import load_eval
     from src.metric import counts_per_post, scores
@@ -87,7 +92,7 @@ def _check(name="xlm-roberta-base", max_length=512, stride=128, val_posts=3000):
     tokenizer = load_tokenizer(name)
     posts = load_eval()
     for split, items in (("sample", posts["sample"]), ("val", posts["val"][:val_posts])):
-        windows = encode(items, tokenizer, max_length, stride)
+        windows = encode(items, tokenizer, max_length, stride, newline_marker)
         per_post = np.bincount([w["post"] for w in windows], minlength=len(items))
         single = [w for w in windows if per_post[w["post"]] == 1]
         gold = [items[w["post"]].locations for w in single]
@@ -96,7 +101,7 @@ def _check(name="xlm-roberta-base", max_length=512, stride=128, val_posts=3000):
               f"oracle F1 {scores(counts_per_post(gold, predicted))['f1']:.4f}")
 
     post = next(p for p in posts["sample"] if p.locations)
-    window = encode([post], tokenizer, max_length, stride)[0]
+    window = encode([post], tokenizer, max_length, stride, newline_marker)[0]
     print("\ngold:", post.locations, "\nsubwords not O:")
     for token, label in zip(tokenizer.convert_ids_to_tokens(window["input_ids"].tolist()), window["labels"]):
         if label != O:

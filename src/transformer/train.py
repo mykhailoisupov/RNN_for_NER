@@ -7,6 +7,7 @@ import json
 import os
 import shutil
 from dataclasses import asdict
+from pathlib import Path
 
 import numpy as np
 import torch
@@ -123,14 +124,25 @@ def fit(cfg: Config, run_dir, posts, val_langs, tokenizer):
     return trainer.model
 
 
+def log_weights(run_dir, run_id):
+    """Weights, tokenizer and Config of a run directory -> W&B artifact `model-<run id>`, which load_run reads once
+    downloaded. In the current W&B run: the training one, or a later one for weights trained before."""
+    artifact = wandb.Artifact(f"model-{run_id}", type="model", description=f"weights of {Path(run_dir).name}")
+    for file in Path(run_dir).iterdir():
+        if file.is_file() and file.suffix != ".npz":   # probs.npz goes with the submission
+            artifact.add_file(str(file))
+    wandb.run.log_artifact(artifact)
+
+
 def export(name, model, tokenizer, cfg: Config, run_dir, posts):
-    """Best model -> its weights, tokenizer and Config in run_dir, probs.npz of every split and the submission pair,
-    the last three logged as a W&B artifact; -> the path of the submission."""
+    """Best model -> its weights, tokenizer and Config in run_dir and in W&B (log_weights), probs.npz of every split and
+    the submission pair, the last three logged as a W&B artifact; -> the path of the submission."""
     model.save_pretrained(run_dir)
     tokenizer.save_pretrained(run_dir)
     (run_dir / CONFIG).write_text(json.dumps(asdict(cfg), indent=2))
     for checkpoint in run_dir.glob("checkpoint-*"):   # Trainer's; the best is saved above
         shutil.rmtree(checkpoint)
+    log_weights(run_dir, wandb.run.id)
 
     probs = {split: predict_probs(model, tokenizer, posts[split], cfg) for split in SPLITS}
     save_probs(run_dir / "probs.npz", probs)

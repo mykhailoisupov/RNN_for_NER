@@ -148,6 +148,16 @@ def drop_rail_stations(text, spans):
             if not any(m.start() <= a <= m.end() for m in RAIL.finditer(text, max(0, a - 20), b))]
 
 
+# --- drop_digests -----------------------------------------------------------------------------------------------
+# an evening digest of a channel: some 30 one-line news items under `Дайджест новин на 20 годину`
+DIGEST = re.compile(r"\s*Дайджест новин")
+
+
+def drop_digests(text, spans):
+    """A digest post gives no names: test labels next to none of the 41 the models find in its three."""
+    return [] if DIGEST.match(text) else spans
+
+
 # --- drop_org_names ---------------------------------------------------------------------------------------------
 # first word of an organisation or a post: `поліція Києва`, `мер Ірпеня`, `полиция Москвы`
 ORG = (r"поліці\w*|нацполіці\w*|поліцейськ\w*|прокуратур\w*|прокурор\w*|рад(?:а|и|і|у|ою)|міськрад\w*|облрад\w*|"
@@ -246,9 +256,9 @@ def clean_spans(text, spans):
 JOINS = [cut_at_bracket, trim_edges, join_street_type, join_settlement_type, join_area_type, trim_edges]
 REST = [drop_org_names, drop_common_nouns]
 # LB 2026-11-29, xlm-roberta-large: split_plural_types with drop_rail_stations +0.0095 (8 posts; the stations are one
-# post, backed by gold alone), join_parent_place +0.0068 (5 posts), such chains split in two -0.0049. Not in train:
-# build_dataset reads JOINS and REST.
-TEST_ONLY = [join_parent_place, split_plural_types, drop_rail_stations]
+# post, backed by gold alone), join_parent_place +0.0068 (5 posts), such chains split in two -0.0049; drop_digests
+# +0.0239 on the vote of src.ensemble (3 posts). Not in train: build_dataset reads JOINS and REST.
+TEST_ONLY = [join_parent_place, split_plural_types, drop_rail_stations, drop_digests]
 POLICY = JOINS + TEST_ONLY + REST
 
 

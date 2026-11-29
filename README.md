@@ -381,6 +381,10 @@ uv run python -m scripts.build_dataset --upload    # data/normalized/, logged to
 uv run --env-file .env python -m src.rnn.train --vocab.embedding fasttext
 uv run python -m src.rnn.predict models/<run>/best.ckpt --out models/<run>/probs.npz
 uv run python -m src.ensemble models/<a>/probs.npz models/<b>/probs.npz --name ens    # submission/ens.csv
+# the best submission, LB 0.74108: three xlm-roberta-large runs vote, xlm-roberta-base is the referee. Their test
+# probabilities are the W&B artifacts probs-3x2o7f1n, submission-yucwabp8, submission-ypc6245r and probs-ovr42pmq
+uv run python -m src.ensemble models/<large>/probs.npz models/<large>/probs.npz models/<large>/probs.npz \
+    --referee models/<base>/probs.npz --name vote
 uv run python -m scripts.compare_decoders models/<a>/probs.npz ...                   # post-processing ablations
 uv run --group eda --env-file .env python -m scripts.figures                        # docs/figures/
 ```

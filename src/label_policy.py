@@ -107,6 +107,47 @@ def join_area_type(text, spans):
             for a, b in spans]
 
 
+# --- join_parent_place ------------------------------------------------------------------------------------------
+# a district named with its city is one name: `Солом’янському районі столиці`
+DISTRICT_END = re.compile(r"(?<!\w)район(?:і|у|ом|а|е)?$", re.I)
+PARENT_AFTER = re.compile(r"\s+(?:міста\s+)?(?:Києва|столиці)(?!\w)")
+
+
+def join_parent_place(text, spans):
+    """`Деснянському районі` -> `Деснянському районі міста Києва`; clean_spans merges a `Києва` span into it."""
+    return [(a, m.end() if DISTRICT_END.search(text, a, b) and (m := PARENT_AFTER.match(text, b)) else b)
+            for a, b in spans]
+
+
+# --- split_plural_types -----------------------------------------------------------------------------------------
+# a type word in the plural ends a list of names and is part of none: gold `Фастовском`, `Бучанском` in `районах`
+PLURAL_TYPE = re.compile(r"\s+(?:районах|районів|районов|областях|областей|громадах|напрямках)$", re.I)
+LIST_SEP = re.compile(r"(?:\s*,)?\s+(?:та|і|й|и)\s+|\s*,\s*")
+
+
+def split_plural_types(text, spans):
+    """`Донецької та Херсонської областей` -> `Донецької`, `Херсонської`; `Оболонському районах` -> `Оболонському`."""
+    out = []
+    for a, b in spans:
+        if plural := PLURAL_TYPE.search(text, a, b):
+            seps = [m.span() for m in LIST_SEP.finditer(text, a, plural.start())]
+            out += [(c, d) for c, d in zip([a] + [e for _, e in seps], [s for s, _ in seps] + [plural.start()]) if c < d]
+        else:
+            out.append((a, b))
+    return out
+
+
+# --- drop_rail_stations -----------------------------------------------------------------------------------------
+# a railway station or terminal word, first in a name or right before it. Not `станції метро «Університет»`
+RAIL = re.compile(r"(?<!\w)(?:станці(?:я|ї|ю|єю)|станци(?:я|и|ю|ей)|вокзал(?:у|а|і|ом|е)?)\s+(?!\s|метро)[«\"]?", re.I)
+
+
+def drop_rail_stations(text, spans):
+    """`станції Васильків-Центр`, `вокзала Киев-Пассажирский`: gold labels no station of sample post 18."""
+    return [(a, b) for a, b in spans
+            if not any(m.start() <= a <= m.end() for m in RAIL.finditer(text, max(0, a - 20), b))]
+
+
 # --- drop_org_names ---------------------------------------------------------------------------------------------
 # first word of an organisation or a post: `поліція Києва`, `мер Ірпеня`, `полиция Москвы`
 ORG = (r"поліці\w*|нацполіці\w*|поліцейськ\w*|прокуратур\w*|прокурор\w*|рад(?:а|и|і|у|ою)|міськрад\w*|облрад\w*|"
@@ -204,7 +245,11 @@ def clean_spans(text, spans):
 # and label_facilities cost +0.0049 and +0.0019 and are gone; join_house_number moved 0 and runs on train only.
 JOINS = [cut_at_bracket, trim_edges, join_street_type, join_settlement_type, join_area_type, trim_edges]
 REST = [drop_org_names, drop_common_nouns]
-POLICY = JOINS + REST
+# LB 2026-11-29, xlm-roberta-large: split_plural_types with drop_rail_stations +0.0095 (8 posts; the stations are one
+# post, backed by gold alone), join_parent_place +0.0068 (5 posts), such chains split in two -0.0049. Not in train:
+# build_dataset reads JOINS and REST.
+TEST_ONLY = [join_parent_place, split_plural_types, drop_rail_stations]
+POLICY = JOINS + TEST_ONLY + REST
 
 
 def relabel(text, spans, steps=POLICY, stats=None):

@@ -1,430 +1,420 @@
-# RNN for Named Entity Recognition
+# Transformers for Named Entity Recognition
 
-KSE AI301 Deep Learning, Assignment 3: the Kaggle in-class competition
-[`kse-ua-location-extraction-2026`](https://www.kaggle.com/competitions/kse-ua-location-extraction-2026).
+KSE AI301 Deep Learning, Assignment 4: the Kaggle in-class competition
+[`kse-ua-location-extraction-2026`](https://www.kaggle.com/competitions/kse-ua-location-extraction-2026), solved with
+pretrained Transformer encoders. Assignment 3 (recurrent models) used the same competition, data and post-processing;
+its report is [docs/lab3-rnn-report.md](docs/lab3-rnn-report.md), and this one points to it instead of repeating it.
 
 **The task.**
 - The input is a Telegram post, mostly in Ukrainian and sometimes in Russian.
 - The output is every location in the post, written exactly as in the text: `Сьогодні з Києва до Хелма вперше вирушив новий поїзд` → `["Києва", "Хелма"]`.
-- Locations include cities, countries, regions, districts, streets, addresses and stations.
 - The score is micro F1 over the sets of strings.
-- Only recurrent models are allowed.
 
-The code uses PyTorch Lightning. Runs, checkpoints, prediction files and dataset versions are tracked in Weights & Biases (project `whoresandbaddies/rnn-for-ner`). The Flair models were trained on a Colab T4.
+The code uses Hugging Face `transformers` (`Trainer`, `AutoModelForTokenClassification`), not Lightning. Runs, weights,
+word probabilities and submissions are tracked in Weights & Biases (project `whoresandbaddies/transformers-for-ner`).
+The models were trained as Kaggle kernels on a T4 (`notebooks/transformer_kaggle.ipynb`).
 
 ## Results
 
-We score every model three ways:
-- **CV**: our validation set (section 3).
-- **Sample**: `labeling_sample.csv`, the only 26 hand-labelled posts that look like test.
-- **LB**: the public leaderboard, about half of the 477 test posts.
+We score every model four ways:
+- **CV**: competition F1 on our validation posts (section 3), as the model alone, without the test label policy.
+- **Sample**: `labeling_sample.csv`, the 26 hand-labelled posts that look like test.
+- **Public LB**: 47% of the 477 test posts. **Private LB**: the other 53%, shown after the competition closed.
 
-| Step | Models | Sample F1 | LB |
-|---|---|---|---|
-| Baseline on 200k given sentences | fastText BiLSTM `xbb5ejtq` | 0.753 | 0.57061 |
-| Train rebuilt as test-like posts | fastText BiLSTM `b1yzs79t` | 0.649 | 0.60492 |
-| + Viterbi decoding and the test label policy (section 8) | `b1yzs79t` | 0.649 | 0.64367 |
-| Averaged probabilities of 4 BiLSTMs | `b1yzs79t`, `lr5hudf6`, `e4ob4l0j`, `fi9xjw14` | 0.800 | 0.64739 |
-| + rampart span merging | same 4 | 0.811 | 0.66180 |
-| + overlapping 256-word windows, closing-quote fix | same 4 | – | 0.66569 |
-| **+ label policy pruned by LB ablation** | same 4 | – | **0.67155** |
+| Step | CV | Sample | Public | Private |
+|---|---|---|---|---|
+| Lab 3: ensemble of 4 BiLSTMs, best submission | – | 0.811 | 0.67155 | 0.72546 |
+| XLM-R base (`ovr42pmq`) | 0.8673 | 0.816 | 0.68885 | 0.73191 |
+| XLM-R large (`3x2o7f1n`) | 0.8734 | 0.873 | 0.69552 | 0.75107 |
+| + three test-only label rules (section 7) | 0.8734 | 0.873 | 0.71181 | 0.76258 |
+| 3 XLM-R large seeds vote, XLM-R base settles ties (section 8) | 0.8759 | 0.873 | 0.71720 | 0.75691 |
+| **+ digest posts give no names (final submission)** | 0.8759 | 0.873 | **0.74108** | **0.75691** |
 
-Section 6 gives the CV score of every step. Section 3 explains why CV and LB sometimes disagree and why the LB
-decided.
+The final submission is **1st on the private leaderboard** (team RNN1gga, 0.75691; 2nd place 0.74000). The organisers'
+reference scores 0.68986 there, last year's BERT baseline 0.64788.
 
-On 2026-11-23 the team is **1st on the public LB**. The organisers' reference submission scores 0.64918; last year an
-RNN baseline scored 0.562 and BERT 0.648.
-
-Most of the +0.10 over the baseline came from two places, not from the network: training data that looks like test,
-and the code that turns word probabilities into answer strings.
+A single XLM-R large beats the best RNN ensemble by 0.024 public and 0.026 private. The public gains after that
+(+0.046) were bought with LB probes, and the private half kept +0.006 of them (section 9).
 
 ## 1. Data
 
-| File | What it is | Rows | Labels |
+The data is the one of Assignment 3 (report, section 1): 1M Ukrainian and 8M Russian news sentences with machine-made
+labels, against 477 local Kyiv Telegram posts in test. `scripts/build_dataset.py` glues the sentences into test-like
+posts and relabels them the way test labels names. The transformers use its version `normalized:v4`:
+
+| Source (`lang`) | Train posts | Val posts | What it is |
 |---|---|---|---|
-| `uk_geo_dataset.csv` | Ukrainian news sentences (Ukr-Synth) | 1.01 M | machine-made spans |
-| `ru_geo_dataset.csv` | Russian news sentences (Nerus) | 8.03 M | machine-made spans |
-| `labeling_sample.csv` | Telegram posts | 26 | manual, 32 names |
-| `test.csv` | Telegram posts | 477 | none |
+| `uk` | 49.7% | 65.6% | Ukrainian news sentences glued into posts |
+| `tg` | 23.1% | 24.5% | Telegram sentences (UberText-NER-Silver) |
+| `ru` | 20.5% | 7.8% | Russian news sentences; the transformers sample 10% of train from it |
+| `kyiv` | 5.1% (4,488 distinct posts, repeated) | 490 | **new:** whole posts of 28 Kyiv Telegram channels |
+| `synth` | 1.5% (1,511 distinct) | – | **new:** Telegram-style posts written by an LLM |
+| total | 486,695 | 24,050 | |
 
-Train is national news. Test is local Kyiv Telegram (`notebooks/EDA.ipynb`):
+**Kyiv channel posts** (`scripts/kyiv_posts.py`). Train had no text like test: local Kyiv news with streets,
+districts and channel signatures. We fetched 5,000 posts of public Kyiv channels from June 2023 to March 2024,
+leaving out August and September 2023 (the months of test) and any post equal to a test post. LLM agents labelled them
+after `scripts/labeling_guide.md`, the labelling rules we had derived from the 26 gold posts and from LB probes.
+No test text was shown to a labeller.
 
-| | Train | Test |
-|---|---|---|
-| Median length | 13 words per uk sentence | 36 words per post |
-| Format | single sentences | 85% multi-line, about 60% with emoji, 30% end with a channel signature |
-| Texts without a location | 77% of uk sentences | about 35% of posts ¹ |
-| Kyiv mentioned | 2% of sentences | 14% of sentences |
-| Streets and addresses | 1.6% of labels | 15.6% of sample labels |
+Adversarial validation (the BiGRU classifier of Assignment 3, test vs one source) chose the channels: the kept ones
+score ROC AUC 0.66–0.86 against test and 0.65 together, while our train posts score 0.76–0.77. Six channels at
+0.91–0.99 (one template or signature in every post) were dropped.
 
-¹ Estimated by an automatic regex labeller built from train names (EDA 4.1).
-
-**Vocabulary.** 16% of capitalised test words and 24% of the words in sample answers never occur in uk train, so
-pretrained embeddings matter.
-
-**Labelling conventions.** The sources and test also label differently. In test, `поліція Києва` is not a location
-and `селі Забуччя` keeps its type word; the train sources often do the opposite. We found these differences with LB
-probes, one rule per submission (section 6).
-
-**Duplicates and leakage.**
-- 0.37% of uk rows and 6.5% of ru rows are duplicates.
-- In 4,786 ru groups the copies disagree on labels.
-- No test post appears in any source, in full or in part.
-
-**Adversarial validation** (`notebooks/rnn_adversarial_validation.ipynb`). A BiGRU learns to tell test texts from train
-texts; we report out-of-fold ROC AUC.
-
-| Comparison | Given data | Our built data | Text length alone, built data |
-|---|---|---|---|
-| test vs uk train sentences | 0.870 | 0.848 | 0.67 |
-| test vs train posts, no punctuation or digits | – | 0.821 | 0.52 |
-| test vs ru | 0.988 | 0.982 | 0.52 |
-| val vs train | 0.497 | 0.507 | 0.50 |
-
-Gluing sentences into posts removed the length signal, but topic and vocabulary still separate test from train.
-Only 7% of train posts score above the test median, mostly Kyiv city news and streets with house numbers.
-
-### Building the training set (`scripts/build_dataset.py`)
-
-**Stage 1: clean and relabel each sentence.**
-- Spans are cleaned: touching spans merged, edges trimmed.
-- Duplicates are removed; copies that disagree on labels are dropped.
-- The text is normalised 1:1 (`src.tokenizer.prepare`): apostrophes, spaces, emoji and channel footers are replaced
-  without changing its length, so span offsets stay valid in the original text.
-- Labels are rewritten the way test labels names (`src/label_policy.py`):
-  - the street type and house number join the name (`вул. Хрещатик, 22`);
-  - so do the settlement type (`селі Забуччя`) and the area type (`Дарницькому районі`);
-  - names inside an organisation (`поліція Києва`) and single lowercase words are dropped.
-
-  The same module later post-processes the model output (section 8).
-
-**Stage 2: glue sentences into posts shaped like test.**
-- Post lengths and the share of posts without names in each length bin follow test. These targets come from the regex
-  labeller, not from hand labels, which the competition forbids.
-- Kyiv and street sentences are upsampled ×4 to close the gap in the table above.
-- Russian is kept to 20% of train, because test is only 8% Russian and ru is the most distant source.
-- Some posts get Telegram layout: a short extra line, a blank line before a signature, a list of bare names, a word in
-  capitals.
-
-| W&B artifact | What changed | Train / val posts | Models trained on it |
-|---|---|---|---|
-| `normalized:v0` | source labels, cleaned; sentences glued into posts | 285,261 / 13,265 | `b1yzs79t`, `lr5hudf6` |
-| `normalized:v1` | + labels rewritten like test, lists of bare names | 281,655 / 13,029 | `e4ob4l0j`, `fi9xjw14` |
-| `normalized:v3` | + 25% Telegram sentences (UberText-NER-Silver), rare names held out for val | 439,827 / 23,735 | none yet |
-
-In v3, 10% of the rare name stems appear only in val, so `val/f1_unseen` measures names the model never saw.
+**What matters for a subword encoder.**
+- XLM-R subwords per test post: median 67, 99th percentile 527, max 919. Only 1.5% of test posts (about 7) are longer
+  than 512, so one 512-subword window covers almost every post.
+- XLM-R's sentencepiece tokenizer reads a line break as a plain space. Test posts are 85% multi-line, and the most
+  common false positives are lists of names and headings, where line boundaries matter. We tried writing every line
+  break as `¶` (one character for one, so offsets hold; section 4).
+- 16% of capitalised test words never occur in uk train. A subword encoder has no unknown words, but it splits
+  ALL-CAPS lines (`КРЕЩАТИК`) into 3.3 subwords per word against 2.3 for normal case.
 
 ## 2. Metric
 
-The competition metric (`src/metric.py`, copied verbatim) normalises every string with `hard_processing` and computes
-micro F1 over the per-post sets.
+The metric and its quirks are the same as in Assignment 3 (report, section 2): no lemmatisation, a broken punctuation
+regex that keeps the comma, a boundary error costing both a false positive and a false negative. The proposed
+alternative (entity F1 with proper normalisation and partial credit for token overlap) and the complementary metrics
+(precision and recall separately, F1 per source) still hold. `src/transformer/train.py` logs P, R and F1 of val and
+sample and F1 of each val source every epoch.
 
-Its punctuation regex lacks the `f` of an f-string. It therefore removes only `.`, `(`, `)`, braces and twelve
-lowercase Latin letters (`Odesa` → `od`), and keeps the comma, so `Київ,` does not match `Київ`. We trim edge
-punctuation from every answer.
-
-There is no lemmatisation, so `Києві` does not match `Київ`. We cut every answer from the original text by its span
-offsets.
-
-A one-letter answer normalises to an empty string, which still counts as a false positive. We drop such answers.
-
-A boundary error costs both a false positive and a false negative. A partial answer (`Хрещатик` for `вул. Хрещатик`)
-therefore scores worse than no answer at all. This is why labelling conventions weigh so much in this competition.
-
-As an alternative target we propose entity F1 with proper normalisation and partial credit for token overlap. It keeps
-the set semantics, but rewards finding a location more than copying the annotator's boundaries. Useful complementary
-metrics are precision and recall separately, F1 on names unseen in train, and F1 per language. `src/rnn/train.py` logs
-all of them each epoch.
+**How much an LB delta means.** The public half holds about 224 posts and about 370 of our answers, so one answer
+moves the score by about 0.0027. If a change touches n answers, a delta below about 0.0018·√n (0.006 for 10
+answers, 0.018 for 100) is within noise. The private half disagreed with the public one on several of our probes
+(section 9).
 
 ## 3. Validation
 
-**Val** is posts built from held-out sentences. Sentences are assigned by a hash of their normalised text, so
-duplicates never cross the split.
+**Val** is held-out posts of `normalized:v4`, split by a hash of the normalised sentence, so duplicates never cross it.
+During training each epoch scores the first 3,000 val posts plus all 490 Kyiv channel posts (3,431 posts: uk 1,946,
+tg 764, kyiv 490, ru 231). All CV numbers in this report are on those 3,431 posts.
 
-**The sample** is the only test-like check. It has just 32 names, and one post holds 10 of them, so differences below
-about 0.05 are noise.
+**`val_f1_kyiv`**, F1 on the 490 Kyiv channel posts, is the part of val closest to test: the same kind of text,
+labelled after the rules test seems to follow. In Assignment 3, val built from news sentences ranked models in reverse
+order of the LB, so we no longer trust overall val F1 to choose models.
 
-Val and the LB disagree:
+**The sample** has 32 names, one post holds 10 of them, so differences below about 0.05 are noise.
 
-| Model (train data) | v1 val F1 | Sample F1 | LB, raw | LB, with label policy |
-|---|---|---|---|---|
-| fastText `b1yzs79t` (v0) | 0.8949 | 0.649 | 0.61403 | **0.64367** |
-| Flair `lr5hudf6` (v0) | 0.9038 | 0.667 | 0.62299 | 0.64194 ² |
-| fastText `e4ob4l0j` (v1) | 0.9330 | 0.750 | 0.63068 | 0.63519 |
-| Flair `fi9xjw14` (v1) | **0.9401** | **0.795** | 0.61904 | 0.61624 ² |
+**Does CV agree with the LB?** For the transformers, it does in direction:
 
-² Without the bracket and lowercase-word rules of the policy (+0.004 for each fastText model).
+| Model | CV | CV Kyiv | Sample | Public | Private |
+|---|---|---|---|---|---|
+| XLM-R base, `¶` (`ovr42pmq`) | 0.8673 | 0.8960 | 0.816 | 0.68885 | 0.73191 |
+| XLM-R large, seed 42 (`3x2o7f1n`) | 0.8734 | 0.9128 | 0.873 | 0.69552 | 0.75107 |
 
-v1 rewrote the labels of train *and* val with our guesses about test, so v1 models agree with v1 val and gain up to
-0.04 there. The sample favours them too, because the same guesses were partly read off those 26 posts. On the LB,
-once the policy is applied to every model's output, they are no better.
+Every score ranks large above base, and the Kyiv part shows the gap best (+0.017). The level is another matter: CV is
+0.87, public 0.70 and private 0.75. Val labels come from the same machine-made sources as train, so CV measures how well
+a model reproduces their conventions, not test's. Choices that depend on how test labels names (label rules, the vote)
+were therefore made on the public LB, one change per submission.
 
-Adversarial validation agrees: it cannot tell val from train (0.507), and val is as far from test as train is (0.810
-vs 0.821).
+**Adversarial validation.** The Assignment 3 classifier still separates test from train posts (ROC AUC 0.82–0.85) and
+cannot tell val from train (0.51). It also chose the Kyiv channels (section 1).
 
-So val only shows that a model learns and picks the epoch. Choices that depend on how test is labelled (label policy,
-decoding, ensembling) were made on the LB, one change per submission. Each such delta is 1–3 public posts, so the
-private half may disagree.
-
-## 4. Tokenization and embeddings
-
-**Tokenizer** (`src/tokenizer.py`). A regex word tokenizer runs on the normalised text; line breaks are tokens and
-emoji are split off words. Converting gold spans to BIO tags and back keeps 99.5% of them (oracle F1 0.996 on uk
-train). IO tags would give only 0.979, because they merge adjacent names.
-
-**Word-level vs BPE.** The same BiLSTM was trained on 200k given sentences for 5 epochs.
-
-| Run | Tokens and embeddings | Val F1 | Sample F1 | LB |
-|---|---|---|---|---|
-| `jv9r39lu` | BPE pieces, BPEmb uk (50k vocabulary) | 0.8564 | 0.613 | 0.56186 |
-| `xbb5ejtq` | words, fastText `cc.uk.300` | **0.8751** | **0.753** | **0.57061** |
-
-Words won on every score. BPE was later removed from the code (`docs/historic/bpe-tokenization.md`).
-
-**Embeddings.** Both kinds are frozen.
-- **fastText `cc.uk.300`.** One row per word of our data that fastText knows, plus train words seen at least twice
-  (~471k rows). The lookup also tries the lowercase form and other apostrophe spellings.
-- **Flair**: forward and backward Ukrainian character language models (`dchaplinsky/flair-uk-*`), 2,048 values per
-  word. A character model builds a vector for any word form, which helps with case endings (`Києві`, `Києва`) and
-  with names missing from fastText.
-
-## 5. Models
-
-The four ensemble members share one architecture, with the usual BiLSTM-NER settings; we did not tune them:
+## 4. Model
 
 ```
-frozen fastText (300) or Flair (2048) → dropout 0.3 → BiLSTM, 2 layers × 256 per direction, dropout 0.3
-→ linear layer → O / B / I, cross-entropy
+post text → prepare() (1:1 normalisation; line breaks as ¶ for XLM-R)
+→ fast tokenizer, windows of 512 subwords, stride 128 (src/transformer/dataset.py)
+→ pretrained encoder + linear O/B/I head on every subword (AutoModelForTokenClassification)
+→ softmax → each word takes the probabilities of its first subword (src/transformer/word_probs.py)
+→ [words, 3] per post → the decoding and post-processing of Assignment 3 (Viterbi, rampart, label policy)
 ```
 
-- Optimiser: AdamW, lr 1e-3, weight decay 1e-2, no scheduler, gradient clipping 1.0.
-- Batches: 128 posts, bucketed by length.
-- Stopping: at most 10 epochs; stop after 2 epochs without a val F1 gain, keeping the best epoch.
-- Size: 2.7 M trainable parameters with fastText, 6.3 M with Flair.
+- **Labels.** Gold character spans → O/B/I on every subword through the tokenizer's offsets. Gold → subword labels →
+  spans gives F1 1.000 on sample and 0.999 on val, so the encoding loses almost nothing.
+- **Word probabilities from the first subword.** A name's later pieces are labelled I, so a mean over the pieces blurs
+  B: gold labels through the whole answers path score 0.94 on val with the first subword and 0.75 with the mean
+  (0.94, not 1.0, because rampart joins adjacent gold names; section 7).
+- **Long posts.** A subword seen by two windows takes the probabilities of the window where it is further from an
+  edge.
+- **Why words, not subwords, leave the model.** The `[words, 3]` output has the shape the RNNs give, so decoding,
+  submission and the ensemble with the Assignment 3 RNNs work unchanged.
+- **No CRF or BiLSTM head.** With a large encoder their gain is reported as unstable, they would break the
+  `[words, 3]` output, and Viterbi with O→I forbidden already enforces valid BIO.
 
-**The code on `main` has a newer model.**
-- Inputs: fastText + Flair + a character CNN + a word-shape embedding, with word dropout.
-- Output: a linear-chain CRF (`src/rnn/crf.py`). Its marginals feed the same decoding and ensemble code.
-- Training: the learning rate halves after an epoch without a val gain.
-- Every setting is a flag: `--model.rnn gru --model.num_layers 1 --model.bidirectional false --optim.scheduler cosine
-  --vocab.freeze_embeddings false`.
+**Encoders.** The model must read Ukrainian, Russian and their mix. We trained:
 
-This model has not been trained yet (section 10).
-
-## 6. Experiments: CV and LB
-
-¹ marks a val set older than `normalized:v1`. "Policy" is the label policy of section 8. ² The two Flair
-submissions lack the bracket and lowercase-word rules of the policy (worth +0.004 for each fastText model).
-
-| Date | Experiment | Val F1 | Sample F1 | LB |
-|---|---|---|---|---|
-| 11-10 | fastText BiLSTM, 200k given sentences (`xbb5ejtq`) | 0.8751 ¹ | 0.753 | 0.57061 |
-| 11-10 | BPEmb BiLSTM, same (`jv9r39lu`) | 0.8564 ¹ | 0.613 | 0.56186 |
-| 11-11 | Flair BiLSTM, 200k sentences, batch 32 (`be5zjzr5`) | 0.8885 ¹ | 0.700 | 0.59740 |
-| 11-12 | Flair BiLSTM, all 1M sentences, batch 128 (`rj3r0ztu`) | 0.9016 ¹ | 0.709 | 0.58285 |
-| 11-12 | fastText BiLSTM on built posts, v0 (`b1yzs79t`) | 0.9230 ¹ | 0.649 | 0.60492 |
-| 11-12 | the same without `Україна` in answers | – | – | 0.59021 |
-| 11-12 | + 10% synthetic address sentences (`y6r6funv`) | 0.9259 ¹ | 0.709 | 0.59411 |
-| 11-13 | Flair BiLSTM on v0 (`lr5hudf6`) | 0.9318 ¹ | 0.667 | 0.61248 |
-| 11-15 | `b1yzs79t`, Viterbi + policy | 0.8949 | 0.649 | 0.64367 |
-| 11-15 | `lr5hudf6`, Viterbi + policy ² | 0.9038 | 0.667 | 0.64194 |
-| 11-15 | fastText on v1 (`e4ob4l0j`), Viterbi + policy | 0.9330 | 0.750 | 0.63519 |
-| 11-15 | Flair on v1 (`fi9xjw14`), Viterbi + policy ² | 0.9401 | 0.795 | 0.61624 |
-| 11-15 | ensemble of the 4 | 0.9271 | 0.800 | 0.64739 |
-| 11-19 | + O-class weight 0.9 | 0.9277 | 0.769 | 0.64663 |
-| 11-19 | + rampart merging | 0.9090 | 0.811 | 0.66180 |
-| 11-19 | + windows of 128 words, overlap 64 | – | – | 0.66084 |
-| 11-19 | + windows of 256 words, overlap 64 | – | – | 0.66277 |
-| 11-20 | + closing-quote fix | – | – | 0.66569 |
-| 11-22 | + policy ablation | – | – | **0.67155** |
-
-**What the comparisons show.**
-- The 1M-sentence Flair run was worse on the LB than the 200k one; size and batch changed together, and both runs
-  predate the built posts.
-- `Україна` is labelled in about half of its test mentions. Removing it loses more true positives than false ones.
-- Synthetic addresses helped on val but hurt on the LB.
-- The windows (11-19) were added while train posts had at most 352 tokens and test posts up to 605. Train now has
-  posts of up to 615 tokens, so `main` reads posts whole.
-
-The policy rules themselves came from 14 earlier probe submissions (11-12, 11-13), each testing one rule.
-
-## 7. Training curves and gradient flow
-
-Both figures are drawn by `python -m scripts.figures` from the W&B histories.
-
-![curves](docs/figures/curves.png)
-
-Each data version has its own val set, so compare curves within a version.
-- **Flair** starts at 0.923–0.926 val F1 after one epoch, about where fastText ends after ten.
-- **Flair's val loss rises after epoch 4** while val F1 stays flat. The model becomes overconfident on the words it
-  gets wrong, without getting more of them wrong. Early stopping on F1 keeps the best epoch.
-- **fastText on v1** is still improving at epoch 10.
-
-![gradient flow](docs/figures/gradient_flow.png)
-
-The figure shows the mean absolute gradient of each weight matrix, from the gradient histograms W&B logged every 200
-steps. The first LSTM layer, farther from the loss, gets gradients as large as the second or larger, so they do not
-vanish with depth. No curve spikes, so they do not explode either.
-
-## 8. Post-processing
-
-`src/decoding.py` and `src/submission.py` turn word probabilities into answers in five steps:
-
-1. **Viterbi** finds the best tag path with O→I and start→I forbidden. Argmax could start a name on I
-   (`Михайлівського` + `собору`).
-2. **Rampart merging**, ported from `classifier.ts` of the rampart project (CC BY 4.0).
-   - A span's score is the mean probability of its words' tags.
-   - Spans scoring at least 0.4 are kept.
-   - Weaker spans (at least 0.15) are kept only when a space, hyphen, apostrophe or an initial's period joins them to
-     a kept span.
-3. **Span repairs.** Spans are split at line breaks, and edge punctuation is trimmed, except a quote the name opens
-   (`метро «Лісова»`).
-4. **The label policy** rewrites the spans the same way stage 1 rewrites train labels. "Raw" in the tables means
-   without it.
-5. **Answers are cut** from the original text, without duplicates.
-
-**Threshold optimisation.** We multiply P(O) by a weight before decoding: below 1 the model finds more names, above 1
-fewer. Grid on val:
-
-| O weight | 0.5 | 0.8 | **0.9** | 1.0 | 1.1 | 1.4 | 2.0 |
-|---|---|---|---|---|---|---|---|
-| Val F1 | 0.9226 | 0.9270 | **0.9277** | 0.9271 | 0.9218 | 0.9207 | 0.9164 |
-| Sample F1 | 0.756 | 0.775 | 0.769 | 0.800 | 0.811 | 0.761 | 0.735 |
-| LB | | | 0.64663 | 0.64739 | | | |
-
-The best val weight lost on the LB, so we dropped the weight. Rampart's 0.4 / 0.15 are now the only thresholds.
-
-**Entity merging.**
-
-| Decoder | Val F1 | Sample F1 | LB |
+| Model | Parameters | Trained | Why |
 |---|---|---|---|
-| argmax | 0.9253 | 0.800 | |
-| argmax, then BIO repair | 0.9270 | 0.800 | |
-| **Viterbi** | **0.9271** | 0.800 | 0.64739 |
-| Viterbi, then adjacent spans merged | 0.9200 | 0.800 | |
-| rampart on argmax tags | 0.9055 | 0.779 | |
-| **rampart on Viterbi tags** | 0.9090 | **0.811** | **0.66180** |
+| `xlm-roberta-base` | 277 M | 85 M | cheap; used to test the `¶` marker; the referee of the vote |
+| `FacebookAI/xlm-roberta-large` | 559 M | 303 M | strongest multilingual encoder that fits a T4; NER-UK F1 90.2 |
 
-Rampart lost 0.018 on val and gained 0.014 on the LB, the largest disagreement in the project. Val posts are glued from
-whole sentences with clean boundaries. Telegram text likely breaks names with odd spacing, hyphens and apostrophes,
-which is what rampart joins.
+## 5. Training recipe and hyperparameters
 
-**Label policy, one step left out at a time** (11-22, the ensemble above):
+The labels are silver (machine-made) and the test domain is different, so the recipe aims at not memorising label
+noise:
 
-| Variant | Test posts changed | LB |
+| Setting | XLM-R base | XLM-R large | Why |
+|---|---|---|---|
+| Train posts | 50,000 | 80,000 | of 486,695; noisy labels are learnt after 1–2 epochs, so more data per epoch rather than more epochs |
+| Epochs | 2 | 2 | the model of the last epoch: val chose models against the LB in Assignment 3 |
+| Optimiser | AdamW, weight decay 0.01 | same | |
+| Learning rate | 3e-5 | 1.2e-5 | large is unstable in the first steps at higher rates |
+| Schedule | linear, warmup 10% | same | |
+| Batch | 16 windows | 8 × 2 accumulation | T4 memory |
+| Label smoothing | 0.05 | 0.05 | softer targets for noisy labels, and probabilities an ensemble can average |
+| Word embeddings | frozen | frozen | subword rows silver never shows do not drift; in large it is 256 M of 559 M weights, whose AdamW state would not fit a T4 |
+| Russian share | 10% | 10% | build_dataset gives 20%, test is 7% Russian |
+| Gradient clipping | 1.0 | 1.0 | |
+| Other | fp16, length-grouped batches | + gradient checkpointing | |
+| Train time, T4 | 33 min | 3.5–3.75 h | |
+
+Every setting is a flag (`src/transformer/config.py`), e.g. `--optim.lr 2e-5 --model.freeze_embeddings false`.
+
+**The `¶` line-break marker**, two base runs differing only in it:
+
+| XLM-R base | CV | CV Kyiv | Sample | Public |
+|---|---|---|---|---|
+| line breaks as spaces (`vgg9k380`) | 0.8664 | **0.9012** | 0.805 | – |
+| line breaks as `¶` (`ovr42pmq`) | **0.8673** | 0.8960 | **0.816** | 0.68885 |
+
+The differences are within noise either way; the marker changes the answers of 31 of 477 test posts. It was no worse,
+so the large runs kept it. Only the `¶` run was submitted.
+
+**Seeds.** Three large runs of the same recipe (seeds 42, 1, 2) reach CV 0.8734, 0.8733, 0.8718 and CV Kyiv 0.913,
+0.911, 0.908. Seed variance is small on val; the sample (0.873, 0.838, 0.845) moves by one or two answers.
+
+## 6. Training curves and gradient flow
+
+Both figures are drawn by `python -m scripts.transformer_figures` from the W&B histories (`WANDB_WATCH=gradients`
+logs gradient histograms every 50 steps).
+
+![curves](docs/figures/transformer_curves.png)
+
+- **Train loss** falls in the first ~300 steps (the warmup) and then flattens. With label smoothing 0.05 over three
+  classes its floor is about 0.18, not 0, so the flat line is not a stall.
+- **Gradient norm** reaches 15–37 in the first few hundred steps, during warmup, and settles around 1 after (median
+  0.8–1.0). Clipping at 1.0 cuts the spikes; the largest, 72 at step ~2,200 of `3x2o7f1n`, left no mark on the loss.
+- **Val F1 grows in epoch 2 for every run**, so a third epoch might still help. CV Kyiv
+  (dotted) separates large from base more clearly than CV overall. The only drop is the Kyiv F1 of base with `¶`.
+- Val loss (not drawn) goes from 0.193 to 0.192 for large and 0.198 to 0.196 for base; with label smoothing it says
+  little.
+
+![gradient flow](docs/figures/transformer_gradient_flow.png)
+
+The figure shows the mean absolute gradient of each encoder layer's attention (query, value) and feed-forward weight
+matrices, over the first and the last fifth of training. The hooks see fp16 gradients before the loss scale is undone,
+so only layers within one curve compare, not the two curves with each other.
+- **Nothing vanishes towards the input.** The lower and middle layers get gradients as large as the top ones or
+  larger, in base and in large. Residual connections and layer normalisation keep every layer trained.
+- **Nothing explodes.** No layer stands out, and the head (dashed) gets the largest gradient, as the newly initialised
+  layer should.
+
+## 7. Post-processing: thresholds, entity merging and label rules
+
+The word probabilities go through the post-processing of Assignment 3 (report, section 8): Viterbi with O→I forbidden,
+rampart span merging (anchor spans with mean probability ≥ 0.4, weaker spans ≥ 0.15 kept only when a space, hyphen or
+apostrophe joins them to an anchor), span repairs, and the test label policy.
+
+**Threshold and merging grid** on the mean of the three large runs (`python -m scripts.threshold_grid`). The bracket
+is the 95% paired-bootstrap interval of the val delta against the submitted row.
+
+| Decoder | CV | Δ CV, 95% | Sample | Test posts changed |
+|---|---|---|---|---|
+| **rampart 0.4 / 0.15 (submitted)** | 0.8774 | | 0.873 | |
+| Viterbi, no rampart | **0.9147** | [+0.029, +0.046] | 0.873 | 6 |
+| P(O) × 0.5 | 0.8735 | [−0.007, −0.001] | 0.838 | 24 |
+| P(O) × 0.8 | 0.8762 | [−0.003, +0.000] | 0.861 | 8 |
+| P(O) × 1.25 | 0.8763 | [−0.003, +0.001] | 0.873 | 9 |
+| P(O) × 2.0 | 0.8726 | [−0.008, −0.002] | **0.886** | 25 |
+| rampart 0.3 / 0.15 | 0.8774 | [−0.000, +0.000] | 0.873 | 0 |
+| rampart 0.5 / 0.15 | 0.8769 | [−0.001, +0.000] | 0.873 | 2 |
+| rampart 0.6 / 0.3 | 0.8745 | [−0.005, −0.001] | **0.886** | 16 |
+
+- **Thresholds.** No O-weight or rampart threshold beats the submitted one on val beyond noise. The transformer's
+  probabilities are sharp: a weight of 0.8 or 1.25 on P(O) changes only 8–9 test posts. We kept the thresholds tuned
+  in Assignment 3.
+- **Merging.** Viterbi alone scores 0.037 higher on val, the largest effect in the grid. For one large model it
+  differs from rampart in 268 of 3,431 val posts, and in the ones we read rampart joins a chain of names that val labels separately:
+  `Одрадівка Донецької області`, `Новодністровськ Сокирянського району Чернівецької області`,
+  `Бердянськ-Маріуполь-Новоазовськ`. Test labels such chains as one name: splitting them on the LB cost 0.0049 public
+  and 0.0044 private (`probe-chain-split`), and in Assignment 3 rampart gained +0.014 on the LB while losing on val. So
+  this is a labelling convention where val and test disagree, and we kept rampart. Viterbi alone changes only 6 test
+  posts and was not submitted.
+
+**Test-only label rules** (`src/label_policy.py`, `TEST_ONLY`). After the first large submission we compared its
+answers with the gold sample and tested four rules on the public LB. They rewrite the answers only; train labels are
+unchanged.
+
+| Rule | Example | Test posts | Public | Private |
+|---|---|---|---|---|
+| `split_plural_types` + `drop_rail_stations` | `Донецької та Херсонської областей` → `Донецької`, `Херсонської`; no `станції Васильків-Центр` | 8 | +0.0095 | +0.0137 |
+| `join_parent_place` | `Деснянському районі` + `Києва` → `Деснянському районі міста Києва` | 5 | +0.0068 | −0.0022 |
+| the opposite: split such chains in two | | | −0.0049 | −0.0044 |
+| `drop_digests` | a post that opens with `Дайджест новин` (30 one-line news items) gives no names | 3 | +0.0239 | 0.0000 |
+| remove facilities (cathedrals, parks, VDNH, embankments) | | 22 | −0.0164 | −0.0002 |
+
+The first three were measured on the single large model, `drop_digests` and the facilities on the vote (section 8).
+`drop_rail_stations` rests on one gold post, where none of seven station names is labelled. The digest rule removed 41
+answers from three posts; all its gain was on the public half.
+
+## 8. Ensembling
+
+All members give `[words, 3]` for the same words, so ensembling averages probabilities word by word, then decodes
+once (`src/ensemble.py`). No model is trained on other models' outputs: this is averaging and voting, not stacking.
+
+**The vote** (`--referee`). The average of the three large runs gives the candidate answers. An answer stays if every
+large run gives it on its own, or all but one do and XLM-R base gives it too. On the Kyiv val posts, a name that all
+three large runs give is right 93% of the time; given by two, it is right 47% of the time when base agrees and 25% when
+it does not. With F1 near 0.7, dropping an answer pays only when its chance of being right is below about F/2 ≈ 0.36,
+hence the rule.
+
+| Ensemble | CV | CV Kyiv | Sample | Public | Private |
+|---|---|---|---|---|---|
+| XLM-R large, seed 42 alone | 0.8734 | 0.9128 | 0.873 | 0.71181 ¹ | 0.76258 ¹ |
+| mean of 3 large | **0.8774** | 0.9134 | 0.873 | 0.70430 ² | 0.77039 ² |
+| 3 large, only answers all three give | 0.8720 | 0.9184 | 0.857 | 0.71597 ¹ | 0.75549 ¹ |
+| **3 large vote, base as referee** | 0.8759 | **0.9197** | 0.873 | **0.71720** ¹ | 0.75691 ¹ |
+| 4 RNNs of Assignment 3 | – | – | 0.811 | 0.67155 | 0.72546 |
+| 4 RNNs + XLM-R base, equal weights | – | – | 0.816 | – | – |
+| 4 RNNs (together one member) + XLM-R base | – | – | 0.827 | – | – |
+| 4 RNNs + 3 large, equal weights | – | – | 0.849 | – | – |
+| 4 RNNs (together one member) + 3 large | – | – | 0.861 | – | – |
+
+¹ With the label rules of section 7, before `drop_digests`. ² Submitted after the deadline, with one more rule about
+`Україн*` whose code is not in the repository; not comparable with the rows above.
+
+- **Averaging seeds** gives the best CV (+0.004 over one run). The vote trades recall for precision (val P 0.918 vs
+  0.908) and gains on the Kyiv posts, the part of val most like test.
+- **The vote won on public (+0.0054) and lost on private (−0.0057)** against the single large model with the same
+  rules. Both deltas are within noise. Plain averaging had the best CV but was not submitted before the deadline.
+- **RNNs with transformers.** On the sample every mix is below XLM-R large alone.
+
+## 9. All experiments: CV and LB
+
+Submissions of Assignment 4, in order. CV and sample are of the model alone, without label rules, so rules leave them
+unchanged.
+
+| Date | Submission | CV | Sample | Public | Private |
+|---|---|---|---|---|---|
+| 11-22 | Lab 3 best: 4 BiLSTMs, rampart, pruned label policy | – | 0.811 | 0.67155 | 0.72546 |
+| 11-28 | XLM-R base, `¶` (`ovr42pmq`) | 0.8673 | 0.816 | 0.68885 | 0.73191 |
+| 11-29 | XLM-R large (`3x2o7f1n`) | 0.8734 | 0.873 | 0.69552 | 0.75107 |
+| 11-29 | + `split_plural_types`, `drop_rail_stations` | 0.8734 | 0.873 | 0.70503 | 0.76479 |
+| 11-29 | + chains split in two (probe) | 0.8734 | 0.873 | 0.70014 | 0.76040 |
+| 11-29 | + `join_parent_place` | 0.8734 | 0.873 | 0.71181 | 0.76258 |
+| 11-29 | 2 large runs, only answers both give | – | – | 0.71659 | 0.76273 |
+| 11-29 | 3 large runs, only answers all three give | 0.8720 | 0.857 | 0.71597 | 0.75549 |
+| 11-29 | 3 large vote, base as referee | 0.8759 | 0.873 | 0.71720 | 0.75691 |
+| 11-29 | **+ `drop_digests` (final)** | 0.8759 | 0.873 | **0.74108** | 0.75691 |
+| 11-29 | a variant of the digest rule ³ | 0.8759 | 0.873 | 0.73700 | **0.76809** |
+| 11-29 | final minus 27 facility answers (probe) | 0.8759 | 0.873 | 0.72468 | 0.75667 |
+| late | large + plural/station rules + an `Україн*` rule ³ | 0.8734 | 0.873 | 0.70133 | 0.78012 |
+| late | mean of 3 large + the same rules ³ | 0.8774 | 0.873 | 0.70430 | 0.77039 |
+
+³ The code of this variant is not in the repository; only the submission file and its name remain.
+
+One run was not submitted: XLM-R base without `¶` (CV 0.8664, section 5).
+
+**Public vs private.**
+
+| Change | Δ public | Δ private |
 |---|---|---|
-| full policy of that day | – | 0.66473 |
-| without labelling «столиця» as a location | 10 | 0.66959 |
-| without labelling facilities (parks, stations, airports) | 3 | 0.66666 |
-| without joining house numbers | 2 | 0.66473 |
-| without dropping names inside organisations | 7 | 0.66184 |
-| without joining settlement types | 9 | 0.66182 |
-| no policy | 28 | 0.66569 |
-| **without the first three** | 15 | **0.67155** |
+| base → large | +0.0067 | +0.0192 |
+| plural types and rail stations | +0.0095 | +0.0137 |
+| `join_parent_place` | +0.0068 | −0.0022 |
+| vote instead of one large model | +0.0054 | −0.0057 |
+| `drop_digests` | +0.0239 | 0.0000 |
 
-## 9. Ensemble
-
-`src/ensemble.py` averages the per-word probabilities of the members and decodes once. This is averaging, not
-stacking. All members share the tokenizer, so their rows align word for word. The weights are equal: val favours the
-v1 members (section 3), so it could not be used to fit them.
-
-| Members | Val F1 | Sample F1 | LB |
-|---|---|---|---|
-| fastText v0 alone | 0.8949 | 0.649 | 0.64367 |
-| fastText v0 + Flair v0 | 0.9047 | 0.658 | |
-| fastText v0 + fastText v1 | 0.9190 | 0.769 | |
-| fastText v1 + Flair v1 | 0.9428 | 0.827 | |
-| **all 4** | 0.9271 | 0.800 | **0.64739** |
-
-The four-model ensemble beats the best single model on the LB by 0.004.
+The model changes (base → large) and the rule with a clear mechanism held up on private. The rules and the vote that
+were tuned on public posts did not: from the single large model to the final submission the public score rose by
+0.046, the private by 0.006. The best submission we could have chosen on private scored 0.76809, and a later one
+0.78012.
 
 ## 10. Conclusions
 
-**Is the model adequate?** A BiLSTM reaches 0.93–0.94 F1 on held-out news posts. An ensemble of four is 1st on the
-public LB and beats the organisers' reference and last year's BERT.
+**Is the model adequate?** Yes. XLM-R large learns the task (CV 0.87, 0.91 on the Kyiv posts; 0.91 with Viterbi
+decoding), trains stably (no exploding or vanishing gradients, three seeds within 0.002 CV), and beats the best RNN
+ensemble by 0.024–0.026 on both halves of the LB as a single model. The final submission is first on the private LB.
 
-**What made the difference, roughly in order of gain:**
+**What made the difference:**
 
-| Change | LB gain |
-|---|---|
-| Train rebuilt as test-like posts, all data instead of 200k sentences (one fastText model) | 0.571 → 0.605 |
-| Post-processing for that model | 0.605 → 0.644 |
-| Ensemble post-processing (rampart, pruned label policy) | 0.647 → 0.672 |
-| Ensembling | +0.004 |
+| Change | Public | Private |
+|---|---|---|
+| Lab 3 RNN ensemble → XLM-R base | 0.67155 → 0.68885 | 0.72546 → 0.73191 |
+| base → large | → 0.69552 | → 0.75107 |
+| label rules read from the large model's errors | → 0.71181 | → 0.76258 |
+| vote of 3 large seeds, digest rule | → 0.74108 | → 0.75691 |
 
-Among the modelling choices, words beat BPE, and Flair beat fastText on val and matched it on the LB.
+**What did not work or did not count:**
+- Lowering or raising the O threshold, and other rampart thresholds: no gain on val beyond noise.
+- Splitting chains of names, removing facilities: lost on both halves.
+- The vote and the digest rule: large public gains that private did not confirm.
 
-**What did not work:** BPE, synthetic addresses, dropping `Україна`, an O threshold tuned on val, labelling «столиця»
-and facilities, and 128-word windows.
-
-The gap between val (0.93) and the LB (0.67) is mostly labelling conventions and domain, not model capacity. A val set
-relabelled with our own guesses about test ranked the models in reverse order of the LB.
-
-**Not done yet:**
-- **Recurrent architecture comparisons.** GRU vs LSTM, depth, one vs two directions, schedulers and unfrozen
-  embeddings are all flags in the code, but have no recorded runs.
-- **The model on `main`.** The CRF + character-CNN model has not been trained on `normalized:v3`.
-- **Reproducing 0.67155.** The probability files in `ensemble-probs` predate a tokenizer change, so `src.ensemble` on
-  `main` rejects them. They must be re-aligned and uploaded again.
+**Insights.**
+- Domain and labelling conventions still dominate. CV is 0.87–0.91, the LB 0.70–0.78, and the biggest disagreements
+  (rampart's chains) are conventions where silver val and test label differently.
+- The bigger encoder helped most where text was most like test: +0.017 on the Kyiv posts against +0.006 overall,
+  and +0.019 private.
+- Public LB probes on 224 posts overfit. A rule needs a mechanism, not only a public delta; changes of a few answers
+  are noise.
 
 ## Reproduce
 
 ```bash
-uv sync --extra flair
+uv sync --extra transformer
 cp .env.example .env    # WANDB_API_KEY, KAGGLE_API_TOKEN
 uv run --env-file .env kaggle competitions download -c kse-ua-location-extraction-2026 -p data
 unzip data/kse-ua-location-extraction-2026.zip -d data
+uv run python -m scripts.build_dataset --upload    # data/normalized/ (v4), as in Assignment 3
 
-uv run python -m scripts.fetch_ubertext            # Telegram sentences → data/tg_geo_dataset.csv
-uv run python -m scripts.build_dataset --upload    # data/normalized/, logged to W&B as `normalized`
+# a training run: one flag per field of src/transformer/config.py; weights, probs.npz and the submission go to W&B
+uv run --env-file .env python -m src.transformer.train --model.name FacebookAI/xlm-roberta-large \
+    --model.grad_checkpointing true --data.train_size 80000 --data.val_size 3000 --data.newline_marker true \
+    --data.batch_size 8 --data.eval_batch_size 16 --optim.lr 1.2e-5 --optim.grad_accum 2 --seed 42
+uv run python -m src.transformer.predict models/<run> --out models/<run>/probs.npz
 
-uv run --env-file .env python -m src.rnn.train --vocab.embedding fasttext
-uv run python -m src.rnn.predict models/<run>/best.ckpt --out models/<run>/probs.npz
-uv run python -m src.ensemble models/<a>/probs.npz models/<b>/probs.npz --name ens    # submission/ens.csv
-# the best submission, LB 0.74108: three xlm-roberta-large runs vote, xlm-roberta-base is the referee. Their test
-# probabilities are the W&B artifacts probs-3x2o7f1n, submission-yucwabp8, submission-ypc6245r and probs-ovr42pmq
+# the final submission: three large runs vote, base is the referee. Their probabilities are the W&B artifacts
+# probs-3x2o7f1n, submission-yucwabp8, submission-ypc6245r (large) and probs-ovr42pmq (base)
 uv run python -m src.ensemble models/<large>/probs.npz models/<large>/probs.npz models/<large>/probs.npz \
     --referee models/<base>/probs.npz --name vote
-uv run python -m scripts.compare_decoders models/<a>/probs.npz ...                   # post-processing ablations
-uv run --group eda --env-file .env python -m scripts.figures                        # docs/figures/
+
+uv run python -m scripts.threshold_grid models/<large>/probs.npz ...      # section 7
+uv run --group eda --env-file .env python -m scripts.transformer_figures   # docs/figures/transformer_*.png
 ```
 
-On Colab, `notebooks/rnn_train.ipynb` clones `main`, downloads the data and the latest `normalized` artifact, and runs
-one experiment per cell.
-
-Each run logs its best checkpoint (`model-<run id>`) to W&B, together with its submission files and `probs.npz`
-(`submission-<run id>`). The four ensemble members were trained before the CRF model, so their checkpoints load only
-at the commits they were trained on: `1da6a94`, `02b9df9` and `49ad446`.
+On Kaggle, `notebooks/transformer_kaggle.ipynb` clones the branch, runs a smoke test with a tiny model and then the
+runs of this report (one kernel per large seed). `notebooks/transformer_kaggle_predict.ipynb` predicts the whole val
+with the trained runs and logs `model-<run id>` and `probs-<run id>` to W&B. `notebooks/transformer_train.ipynb` is
+the same for Colab.
 
 ## Structure
 
 ```
-data/                    competition files, embeddings, normalized/ (not in git)
-docs/figures/            training curves, gradient flow
-docs/historic/           BPE vs words; threshold, merging and policy ablations
-notebooks/               EDA, adversarial validation (rnn_, transformer_), Colab RNN training
+data/                    competition files, normalized/ (not in git)
+docs/
+├── lab3-rnn-report.md   Assignment 3 report: EDA, metric, validation, RNNs, post-processing
+├── figures/             training curves and gradient flow (RNN and transformer)
+└── historic/            BPE vs words; threshold, merging and policy ablations of Assignment 3
+notebooks/               EDA, adversarial validation, Colab and Kaggle training
 scripts/
 ├── build_dataset.py     sources → test-like posts → train/val
+├── kyiv_posts.py        Kyiv channel posts: fetch, chunks for the LLM labellers, collect
+├── labeling_guide.md    the labelling rules, with their gold and LB evidence
 ├── fetch_ubertext.py    Telegram sentences (UberText-NER-Silver)
+├── realign_probs.py     RNN probs.npz of an older tokenizer → the current words
 ├── compare_decoders.py  post-processing ablations
-└── figures.py           report figures from W&B
+├── threshold_grid.py    O threshold, rampart thresholds, Viterbi vs rampart
+├── figures.py           RNN report figures from W&B
+└── transformer_figures.py  transformer report figures from W&B
 src/
-├── config.py            paths
+├── config.py, cli_config.py, device.py   paths, Config ↔ CLI flags, device
 ├── tokenizer.py         1:1 normalisation, word tokens
 ├── tags.py              O/B/I, spans ↔ tags
-├── dataset.py           files → tokenized, tagged posts
+├── dataset.py           files → posts
 ├── decoding.py          Viterbi, rampart, span repairs
-├── label_policy.py      how test labels names
+├── label_policy.py      how test labels names; TEST_ONLY rules of section 7
 ├── submission.py        probabilities → answers → csv
-├── ensemble.py          probs.npz, probability averaging
+├── ensemble.py          probs.npz, averaging, the vote
 ├── metric.py            competition metric
 ├── colab.py             Colab setup
-└── rnn/
+├── rnn/                 Assignment 3 models
+└── transformer/
     ├── config.py        run config, CLI flags
-    ├── vocab.py         fastText vocabulary, characters, word shape
-    ├── dataset.py       posts → examples → length-bucketed batches
-    ├── model.py         embedders, BiLSTM/BiGRU, training module
-    ├── crf.py           linear-chain CRF
-    ├── train.py         training, per-epoch val/sample scores, export
-    └── predict.py       checkpoint → probs.npz
+    ├── dataset.py       posts → windows of subwords with O/B/I labels
+    ├── collator.py      padding, attention mask
+    ├── models/token_classifier.py   encoder + linear head, frozen word embeddings
+    ├── word_probs.py    subword probabilities → [words, 3]
+    ├── train.py         HF Trainer, per-epoch val/sample/source F1, export to W&B
+    └── predict.py       run directory → probs.npz
 ```

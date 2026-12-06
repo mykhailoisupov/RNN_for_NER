@@ -393,15 +393,15 @@ uv run --group eda --env-file .env python -m scripts.transformer_figures   # doc
 
 On Kaggle, `notebooks/transformer_kaggle.ipynb` clones the branch, runs a smoke test with a tiny model and then the
 runs of this report (one kernel per large seed). `notebooks/transformer_kaggle_predict.ipynb` predicts the whole val
-with the trained runs and logs `model-<run id>` and `probs-<run id>` to W&B. `notebooks/transformer_train.ipynb` is
-the same for Colab.
+with the trained runs and logs `model-<run id>` and `probs-<run id>` to W&B.
 
 ## Structure
 
 ```
+README.md                Assignment 3 report: EDA, metric, validation, RNNs, post-processing
+README_TRANSFORMERS.md   this report
 data/                    competition files, normalized/ (not in git)
 docs/
-├── lab3-rnn-report.md   Assignment 3 report: EDA, metric, validation, RNNs, post-processing
 ├── figures/             training curves and gradient flow (RNN and transformer)
 └── historic/            BPE vs words; threshold, merging and policy ablations of Assignment 3
 notebooks/               EDA, adversarial validation (BiGRU and transformer), Colab and Kaggle training

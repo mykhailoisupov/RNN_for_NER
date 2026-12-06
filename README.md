@@ -110,6 +110,24 @@ were therefore made on the public LB, one change per submission.
 **Adversarial validation.** The Assignment 3 classifier still separates test from train posts (ROC AUC 0.82–0.85) and
 cannot tell val from train (0.51). It also chose the Kyiv channels (section 1).
 
+**Adversarial validation with a transformer** (`notebooks/transformer_adversarial_validation.ipynb`). XLM-R base with
+a 2-class head, fine-tuned for one epoch (about 4 minutes on an M2), tells test from the competition train
+(`uk_geo_dataset.csv`). Train is sentences and test is posts, so test posts are cut into sentences of 15+ characters:
+2,384 test sentences (label 1) against 5,000 random train sentences (label 0), 80% to fit, 20% held out.
+
+| Classifier, held-out 20% | ROC AUC |
+|---|---|
+| XLM-R base | **0.902** (95% bootstrap interval 0.884–0.919) |
+| sentence length alone | 0.696 |
+| BiGRU of Assignment 3, same comparison | 0.870 |
+
+- The competition train and test are different domains, and most of the gap is content, not length. Three runs on
+  `mps` gave 0.890, 0.896 and 0.902, all inside the interval.
+- The transformer sees the gap a little better than the BiGRU; the conclusion is the same.
+- Only 0.7% of held-out train sentences score above the median test sentence. The most test-like are Kyiv city news
+  (municipal repairs, streets with house numbers), weather and shelling reports, the material the Kyiv channel posts
+  of section 1 add.
+
 ## 4. Model
 
 ```
@@ -386,7 +404,7 @@ docs/
 ├── lab3-rnn-report.md   Assignment 3 report: EDA, metric, validation, RNNs, post-processing
 ├── figures/             training curves and gradient flow (RNN and transformer)
 └── historic/            BPE vs words; threshold, merging and policy ablations of Assignment 3
-notebooks/               EDA, adversarial validation, Colab and Kaggle training
+notebooks/               EDA, adversarial validation (BiGRU and transformer), Colab and Kaggle training
 scripts/
 ├── build_dataset.py     sources → test-like posts → train/val
 ├── kyiv_posts.py        Kyiv channel posts: fetch, chunks for the LLM labellers, collect

@@ -5,7 +5,6 @@
 !/docs/architectures.md
 !/docs/historic/
 !/docs/figures/
-!/docs/lab3-rnn-report.md
 .venv/
 .ipynb_checkpoints/
 __pycache__/

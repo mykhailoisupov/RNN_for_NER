@@ -10,7 +10,8 @@ from contextlib import contextmanager
 from getpass import getpass
 from pathlib import Path
 
-from src.config import DATA_DIR, KAGGLE_COMPETITION, NORMALIZED_DIR, ROOT, WANDB_ENTITY, WANDB_PROJECT
+from src.config import (DATA_DIR, KAGGLE_COMPETITION, NORMALIZED_DIR, NORMALIZED_VERSION, ROOT, WANDB_ENTITY,
+                        WANDB_PROJECT)
 
 PACKAGES = {"wandb": "wandb", "kaggle": "kaggle",
             "pymorphy3": "pymorphy3", "pymorphy3_dicts_uk": "pymorphy3-dicts-uk", "pymorphy3_dicts_ru": "pymorphy3-dicts-ru"}
@@ -101,15 +102,23 @@ def download_data():
     print("data: downloaded")
 
 
+def normalized_is_current():
+    """train/val on disk are NORMALIZED_VERSION: both files there and the VERSION file next to them says so."""
+    version = NORMALIZED_DIR / "VERSION"
+    return (all((NORMALIZED_DIR / f).exists() for f in NORMALIZED) and version.exists()
+            and version.read_text().strip() == NORMALIZED_VERSION)
+
+
 def download_normalized():
-    """train/val built by scripts/build_dataset.py, uploaded there with --upload."""
-    if all((NORMALIZED_DIR / f).exists() for f in NORMALIZED):
-        print("normalized: ok")
+    """train/val built by scripts/build_dataset.py, uploaded there with --upload; NORMALIZED_VERSION of them."""
+    if normalized_is_current():
+        print("normalized: ok,", NORMALIZED_VERSION)
         return
     import wandb
 
-    artifact = wandb.Api().artifact(f"{WANDB_ENTITY}/{WANDB_PROJECT}/normalized:latest")
+    artifact = wandb.Api().artifact(f"{WANDB_ENTITY}/{WANDB_PROJECT}/normalized:{NORMALIZED_VERSION}")
     artifact.download(str(NORMALIZED_DIR))
+    (NORMALIZED_DIR / "VERSION").write_text(NORMALIZED_VERSION)
     print("normalized:", artifact.version)
 
 
